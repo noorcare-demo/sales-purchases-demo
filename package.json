@@ -1,0 +1,20 @@
+{
+  "name": "sales-purchases",
+  "version": "1.0.0",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "node server.js",
+    "desktop": "electron ."
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "pdfkit": "^0.15.0",
+    "puppeteer-core": "^26.0.0",
+    "xlsx": "^0.18.5"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "description": "نظام المبيعات والمشتريات - عربي RTL"
+}
