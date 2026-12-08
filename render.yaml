@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: sales-purchases-demo
+    runtime: node
+    plan: free
+    region: oregon
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
