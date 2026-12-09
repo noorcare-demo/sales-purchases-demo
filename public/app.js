@@ -570,6 +570,23 @@ function priceOf(pid, vid, priceType) {
   return { price: Number(price || 0), cost: Number((v ? v.cost : p.cost) || 0) };
 }
 
+function saleReturnedQty(saleId, index, line) {
+  let q = 0;
+  S.saleReturns.filter(r => r.saleId === saleId).forEach(r => (r.lines || []).forEach(l => {
+    if (l.lineIndex != null) { if (Number(l.lineIndex) === Number(index)) q += Number(l.qty || 0); }
+    else if (line && l.productId === line.productId && (l.variantId || null) === (line.variantId || null) && l.name === line.name) q += Number(l.qty || 0);
+  }));
+  return Math.round(q * 100) / 100;
+}
+function purchaseReturnedQty(purchaseId, index, line) {
+  let q = 0;
+  S.purchaseReturns.filter(r => r.purchaseId === purchaseId).forEach(r => (r.lines || []).forEach(l => {
+    if (l.lineIndex != null) { if (Number(l.lineIndex) === Number(index)) q += Number(l.qty || 0); }
+    else if (line && l.productId === line.productId && (l.variantId || null) === (line.variantId || null) && l.name === line.name) q += Number(l.qty || 0);
+  }));
+  return Math.round(q * 100) / 100;
+}
+
 VIEWS.sales = async (args) => {
   const first = (args && args[0]) || '';
   if (first.startsWith('new')) return saleForm(null, first);
@@ -608,6 +625,48 @@ VIEWS.sales = async (args) => {
   const nb = $('#sa-new'); if (nb) nb.addEventListener('click', () => saleForm());
 };
 
+function quickCustomerForm(onSaved) {
+  const m = modal({
+    title: 'إضافة عميل جديد', size: 'narrow',
+    body: `<div class="row"><div style="flex:2">${field('اسم العميل', input('qc-name', ''))}</div><div>${field('الهاتف', input('qc-phone', ''))}</div></div>
+      <div class="row"><div>${field('نوع السعر', select('qc-ptype', [{ v: 'retail', t: 'قطاعي' }, { v: 'wholesale', t: 'جملة' }], 'retail'))}</div>
+      <div>${field('رصيد افتتاحي', input('qc-open', 0, 'number', 'step="0.01"'))}</div></div>
+      <div style="font-size:12px;color:#8a9a96">يُضاف العميل ويُختار في الفاتورة فوراً، بدون ما تسيب الشاشة.</div>`,
+    footer: `<button class="btn" id="qc-save">حفظ واختيار</button><button class="btn ghost" data-close>إلغاء</button>`
+  });
+  setTimeout(() => { const el = $('#qc-name'); if (el) el.focus(); }, 30);
+  $('#qc-save').addEventListener('click', async () => {
+    const body = { name: $('#qc-name').value.trim(), phone: $('#qc-phone').value.trim(), priceType: $('#qc-ptype').value, openingBalance: Number($('#qc-open').value || 0) };
+    if (!body.name) return toast('اكتب اسم العميل', 'bad');
+    try {
+      const created = await api('/api/customers', { method: 'POST', body });
+      await refresh(); m.close(); toast('تمت إضافة العميل ' + created.name, 'ok');
+      onSaved(S.customers.find(x => x.id === created.id) || created);
+    } catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
+function quickSupplierForm(onSaved) {
+  const m = modal({
+    title: 'إضافة مورد جديد', size: 'narrow',
+    body: `<div class="row"><div style="flex:2">${field('اسم المورد', input('qs-name', ''))}</div><div>${field('الهاتف', input('qs-phone', ''))}</div></div>
+      <div class="row"><div style="flex:2">${field('العنوان', input('qs-addr', ''))}</div>
+      <div>${field('رصيد افتتاحي', input('qs-open', 0, 'number', 'step="0.01"'))}</div></div>
+      <div style="font-size:12px;color:#8a9a96">يُضاف المورد ويُختار في فاتورة المشتريات فوراً.</div>`,
+    footer: `<button class="btn" id="qs-save">حفظ واختيار</button><button class="btn ghost" data-close>إلغاء</button>`
+  });
+  setTimeout(() => { const el = $('#qs-name'); if (el) el.focus(); }, 30);
+  $('#qs-save').addEventListener('click', async () => {
+    const body = { name: $('#qs-name').value.trim(), phone: $('#qs-phone').value.trim(), address: $('#qs-addr').value.trim(), openingBalance: Number($('#qs-open').value || 0) };
+    if (!body.name) return toast('اكتب اسم المورد', 'bad');
+    try {
+      const created = await api('/api/suppliers', { method: 'POST', body });
+      await refresh(); m.close(); toast('تمت إضافة المورد ' + created.name, 'ok');
+      onSaved(S.suppliers.find(x => x.id === created.id) || created);
+    } catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
 function lineRowHtml(priceType) {
   return `<tr class="lrow">
     <td style="min-width:220px"><select class="l-prod">${['<option value="">— اختر الصنف —</option>'].concat(productOptions().map(o => `<option value="${o.v}">${esc(o.t)}</option>`)).join('')}</select></td>
@@ -629,7 +688,7 @@ function saleForm(sale, arg) {
     <div class="toolbar"><a class="btn ghost" href="#/sales">← رجوع</a></div>
     <div class="card">
       <div class="row">
-        <div style="flex:2">${field('العميل', select('i-cust', [{ v: '', t: '— اختر العميل —' }].concat(custOpts), sale.customerId))}</div>
+        <div style="flex:2">${field('العميل', `<div style="display:flex;gap:6px;align-items:stretch"><div style="flex:1">${select('i-cust', [{ v: '', t: '— اختر العميل —' }].concat(custOpts), sale.customerId)}</div>${can('write') ? '<button class="btn ghost sm" id="i-cust-add" type="button" style="white-space:nowrap;padding:0 14px;font-size:13px">+ عميل جديد</button>' : ''}</div>`)}</div>
         <div>${field('التاريخ', input('i-date', sale.date, 'date'))}</div>
         <div>${field('نوع السعر', select('i-ptype', [{ v: 'retail', t: 'قطاعي' }, { v: 'wholesale', t: 'جملة' }], sale.priceType))}</div>
       </div>
@@ -733,6 +792,17 @@ function saleForm(sale, arg) {
     const c = S.customers.find(x => x.id === $('#i-cust').value);
     if (c) { $('#i-ptype').value = c.priceType || 'retail'; $$('#l-body .lrow').forEach(tr => { $('.l-price', tr).value = 0; }); setPrices(); }
   });
+  const custAdd = $('#i-cust-add');
+  if (custAdd) custAdd.addEventListener('click', () => quickCustomerForm(c => {
+    const sel = $('#i-cust');
+    if (sel) {
+      sel.insertAdjacentHTML('beforeend', `<option value="${esc(c.id)}">${esc(c.name)}</option>`);
+      sel.value = c.id;
+    }
+    $('#i-ptype').value = c.priceType || 'retail';
+    $$('#l-body .lrow').forEach(tr => { $('.l-price', tr).value = 0; });
+    setPrices();
+  }));
   $('#i-disc').addEventListener('input', recalc);
   $('#i-full').addEventListener('click', () => { $('#i-paid').value = recalc().total.toFixed(2); });
   $('#i-half').addEventListener('click', () => { $('#i-paid').value = (recalc().total / 2).toFixed(2); });
@@ -771,6 +841,7 @@ function saleDetail(id) {
   const s = S.sales.find(x => x.id === id);
   if (!s) { location.hash = '#/sales'; return; }
   const c = S.customers.find(x => x.id === s.customerId);
+  const rets = S.saleReturns.filter(r => r.saleId === s.id);
   $('#page-title').textContent = 'فاتورة ' + s.number;
   $('#view').innerHTML = `
     <div class="toolbar">
@@ -792,7 +863,7 @@ function saleDetail(id) {
         </div>
         <div class="stat ${s.remaining > 0.01 ? 'bad' : 'good'}" style="min-width:220px">
           <div class="label">المتبقي على العميل</div><div class="value">${money(s.remaining)}</div>
-          <div class="hint">من إجمالي ${money(s.total)}</div>
+          <div class="hint">من إجمالي ${money(s.total)}${s.returnedCredit > 0 ? ' — مرتجع على الحساب ' + money(s.returnedCredit) : ''}</div>
         </div>
       </div>
       <div class="table-wrap"><table>
@@ -809,6 +880,11 @@ function saleDetail(id) {
         <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th></tr></thead>
         <tbody>${(s.payments || []).map(p => `<tr><td>${esc(p.date)}</td><td class="num">${money(p.amount)}</td><td>${esc(p.method || 'نقدي')}</td><td>${esc(p.note || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">لا توجد دفعات — الفاتورة آجلة</td></tr>'}</tbody>
       </table></div>
+      ${rets.length ? `<div class="section-title">مرتجعات على هذه الفاتورة</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>المستند</th><th>التاريخ</th><th>الأصناف</th><th class="num">القيمة</th><th>التسوية</th></tr></thead>
+        <tbody>${rets.map(r => `<tr onclick="location.hash='#/returns/sale/${r.id}'"><td><b>${esc(r.number)}</b></td><td>${esc(r.date)}</td><td>${esc((r.lines || []).map(l => l.name + (l.size ? ' ' + l.size : '') + ' ×' + num(l.qty)).join('، '))}</td><td class="num">${money(r.total)}</td><td>${r.refundMethod === 'cash' ? 'استرداد نقدي' : 'على الحساب'}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}
       ${s.notes ? `<p style="margin-top:12px;color:#5b6b67">ملاحظات: ${esc(s.notes)}</p>` : ''}
     </div>`;
   $('#d-pdf').addEventListener('click', () => window.open('/api/sales/' + s.id + '.pdf', '_blank'));
@@ -840,23 +916,32 @@ function salePayment(s) {
 }
 
 function saleReturnForm(s) {
-  const rows = s.lines.map((l, i) => `<tr><td>${esc(l.name)} ${esc(l.size || '')}</td><td class="num">${num(l.qty)}</td><td class="num">${money(l.price)}</td>
-    <td style="width:110px"><input class="r-qty" data-i="${i}" type="number" min="0" max="${l.qty}" step="1" value="0"></td></tr>`).join('');
+  const rows = s.lines.map((l, i) => {
+    const ret = saleReturnedQty(s.id, i, l);
+    const avail = Math.max(0, Number(l.qty) - ret);
+    return `<tr><td>${esc(l.name)} ${esc(l.size || '')}</td><td class="num">${num(l.qty)}</td><td class="num">${num(ret)}</td>
+      <td class="num"><b>${num(avail)}</b></td><td class="num">${money(l.price)}</td>
+      <td style="width:120px"><input class="r-qty" data-i="${i}" data-max="${avail}" type="number" min="0" max="${avail}" step="1" value="0" ${avail > 0 ? '' : 'disabled'}></td></tr>`;
+  }).join('');
   const m = modal({
     title: 'مرتجع من الفاتورة ' + s.number,
-    body: `<div class="table-wrap"><table><thead><tr><th>الصنف</th><th class="num">الكمية المبيعة</th><th class="num">السعر</th><th>الكمية المرتجعة</th></tr></thead><tbody>${rows}</tbody></table></div>
+    body: `<div class="table-wrap"><table><thead><tr><th>الصنف</th><th class="num">الكمية المبيعة</th><th class="num">مرتجع سابقاً</th><th class="num">المتاح للإرجاع</th><th class="num">السعر</th><th>الكمية المرتجعة</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="row" style="margin-top:12px">
         <div>${field('تاريخ المرتجع', input('r-date', today(), 'date'))}</div>
         <div>${field('طريقة التسوية', select('r-method', [{ v: 'credit', t: 'خصم من حساب العميل' }, { v: 'cash', t: 'استرداد نقدي' }], 'credit'))}</div>
-      </div>`,
+      </div>
+      <div style="font-size:12px;color:#8a9a96">الكميات المرتجعة ترجع للمخزون تلقائياً، والتسوية بالخصم تنزل من مديونية العميل ومن متبقي الفاتورة.</div>`,
     footer: `<button class="btn" id="r-save">حفظ المرتجع</button><button class="btn ghost" data-close>إلغاء</button>`
   });
   $('#r-save').addEventListener('click', async () => {
-    const lines = $$('.r-qty').map(inp => ({ index: Number(inp.dataset.i), qty: Number(inp.value || 0) })).filter(l => l.qty > 0);
+    const inputs = $$('.r-qty').filter(i2 => !i2.disabled);
+    const over = inputs.find(i2 => Number(i2.value || 0) > Number(i2.dataset.max));
+    if (over) return toast('الكمية أكبر من المتاح للإرجاع', 'bad');
+    const lines = inputs.map(inp => ({ index: Number(inp.dataset.i), qty: Number(inp.value || 0) })).filter(l => l.qty > 0);
     if (!lines.length) return toast('حدد كمية مرتجعة', 'bad');
     try {
       const r = await api('/api/sale-returns', { method: 'POST', body: { saleId: s.id, lines, date: $('#r-date').value, refundMethod: $('#r-method').value } });
-      await refresh(); m.close(); toast('تم تسجيل المرتجع ' + r.number, 'ok'); route();
+      await refresh(); m.close(); toast('تم تسجيل المرتجع ' + r.number, 'ok'); location.hash = '#/returns/sale/' + r.id;
     } catch (e) { toast(e.message, 'bad'); }
   });
 }
@@ -920,7 +1005,7 @@ function purchaseForm(pur, arg) {
     <div class="toolbar"><a class="btn ghost" href="#/purchases">← رجوع</a></div>
     <div class="card">
       <div class="row">
-        <div style="flex:2">${field('المورد', select('pi-sup', [{ v: '', t: '— اختر المورد —' }].concat(supOpts), preSup))}</div>
+        <div style="flex:2">${field('المورد', `<div style="display:flex;gap:6px;align-items:stretch"><div style="flex:1">${select('pi-sup', [{ v: '', t: '— اختر المورد —' }].concat(supOpts), preSup)}</div>${can('write') ? '<button class="btn ghost sm" id="pi-sup-add" type="button" style="white-space:nowrap;padding:0 14px;font-size:13px">+ مورد جديد</button>' : ''}</div>`)}</div>
         <div>${field('التاريخ', input('pi-date', today(), 'date'))}</div>
       </div>
       <div class="section-title" style="display:flex;justify-content:space-between;align-items:center">الأصناف
@@ -982,6 +1067,14 @@ function purchaseForm(pur, arg) {
   exBody.addEventListener('input', recalc);
   exBody.addEventListener('click', e => { if (e.target.classList.contains('ex-del')) { e.target.closest('tr').remove(); recalc(); } });
   $('#pl-add').addEventListener('click', () => { body.insertAdjacentHTML('beforeend', purchaseLineHtml()); recalc(); });
+  const supAdd = $('#pi-sup-add');
+  if (supAdd) supAdd.addEventListener('click', () => quickSupplierForm(sp => {
+    const sel = $('#pi-sup');
+    if (sel) {
+      sel.insertAdjacentHTML('beforeend', `<option value="${esc(sp.id)}">${esc(sp.name)}</option>`);
+      sel.value = sp.id;
+    }
+  }));
   $('#ex-add').addEventListener('click', () => { exBody.insertAdjacentHTML('beforeend', `<tr class="exrow"><td><input class="ex-name" placeholder="نقل / عمالة / جمارك"></td><td style="width:130px"><input class="ex-amt" type="number" step="0.01" value="0"></td><td style="width:40px"><button class="btn ghost sm ex-del" type="button">×</button></td></tr>`); recalc(); });
   $('#pi-save').addEventListener('click', async () => {
     const lines = [];
@@ -1017,6 +1110,7 @@ function purchaseDetail(id) {
   const p = S.purchases.find(x => x.id === id);
   if (!p) { location.hash = '#/purchases'; return; }
   const s = S.suppliers.find(x => x.id === p.supplierId);
+  const prets = S.purchaseReturns.filter(r => r.purchaseId === p.id);
   $('#page-title').textContent = 'مشتريات ' + p.number;
   $('#view').innerHTML = `
     <div class="toolbar">
@@ -1036,7 +1130,7 @@ function purchaseDetail(id) {
         </div>
         <div class="stat ${p.remaining > 0.01 ? 'bad' : 'good'}" style="min-width:220px">
           <div class="label">المتبقي للمورد</div><div class="value">${money(p.remaining)}</div>
-          <div class="hint">من إجمالي ${money(p.total)}</div>
+          <div class="hint">من إجمالي ${money(p.total)}${p.returnedTotal > 0 ? ' — مرتجع ' + money(p.returnedTotal) : ''}</div>
         </div>
       </div>
       <div class="table-wrap"><table>
@@ -1051,6 +1145,11 @@ function purchaseDetail(id) {
       <div class="section-title">السداد</div>
       <div class="table-wrap"><table><thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th>ملاحظات</th></tr></thead>
         <tbody>${(p.payments || []).map(x => `<tr><td>${esc(x.date)}</td><td class="num">${money(x.amount)}</td><td>${esc(x.method || 'نقدي')}</td><td>${esc(x.note || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">لا توجد مدفوعات</td></tr>'}</tbody></table></div>
+      ${prets.length ? `<div class="section-title">مرتجعات على فاتورة الشراء</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>المستند</th><th>التاريخ</th><th>الأصناف</th><th class="num">القيمة</th></tr></thead>
+        <tbody>${prets.map(r => `<tr onclick="location.hash='#/returns/purchase/${r.id}'"><td><b>${esc(r.number)}</b></td><td>${esc(r.date)}</td><td>${esc((r.lines || []).map(l => l.name + (l.size ? ' ' + l.size : '') + ' ×' + num(l.qty)).join('، '))}</td><td class="num">${money(r.total)}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}
     </div>`;
   $('#d-pdf').addEventListener('click', () => window.open('/api/purchases/' + p.id + '.pdf', '_blank'));
   const pb = $('#d-pay'); if (pb) pb.addEventListener('click', () => purchasePayment(p));
@@ -1080,51 +1179,157 @@ function purchasePayment(p) {
 }
 
 function purchaseReturnForm(p) {
-  const rows = p.lines.map((l, i) => `<tr><td>${esc(l.name)} ${esc(l.size || '')}</td><td class="num">${num(l.qty)}</td><td class="num">${money(l.cost)}</td>
-    <td style="width:110px"><input class="pr-qty" data-i="${i}" type="number" min="0" max="${l.qty}" step="1" value="0"></td></tr>`).join('');
+  const rows = p.lines.map((l, i) => {
+    const ret = purchaseReturnedQty(p.id, i, l);
+    const avail = Math.max(0, Number(l.qty) - ret);
+    return `<tr><td>${esc(l.name)} ${esc(l.size || '')}</td><td class="num">${num(l.qty)}</td><td class="num">${num(ret)}</td>
+      <td class="num"><b>${num(avail)}</b></td><td class="num">${money(l.landedCost || l.cost)}</td>
+      <td style="width:120px"><input class="pr-qty" data-i="${i}" data-max="${avail}" type="number" min="0" max="${avail}" step="1" value="0" ${avail > 0 ? '' : 'disabled'}></td></tr>`;
+  }).join('');
   const m = modal({
     title: 'مرتجع للمورد — ' + p.number,
-    body: `<div class="table-wrap"><table><thead><tr><th>الصنف</th><th class="num">الكمية</th><th class="num">سعر الشراء</th><th>الكمية المرتجعة</th></tr></thead><tbody>${rows}</tbody></table></div>
+    body: `<div class="table-wrap"><table><thead><tr><th>الصنف</th><th class="num">الكمية المشتراة</th><th class="num">مرتجع سابقاً</th><th class="num">المتاح للإرجاع</th><th class="num">سعر الشراء</th><th>الكمية المرتجعة</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div style="margin-top:12px">${field('تاريخ المرتجع', input('pr-date', today(), 'date'))}</div>
       <div style="font-size:12px;color:#8a9a96">يُخصم قيمة المرتجع من حساب المورد ويُخصم من المخزون.</div>`,
     footer: `<button class="btn" id="pr-save">حفظ المرتجع</button><button class="btn ghost" data-close>إلغاء</button>`
   });
   $('#pr-save').addEventListener('click', async () => {
-    const lines = $$('.pr-qty').map(inp => ({ index: Number(inp.dataset.i), qty: Number(inp.value || 0) })).filter(l => l.qty > 0);
+    const inputs = $$('.pr-qty').filter(i2 => !i2.disabled);
+    const over = inputs.find(i2 => Number(i2.value || 0) > Number(i2.dataset.max));
+    if (over) return toast('الكمية أكبر من المتاح للإرجاع', 'bad');
+    const lines = inputs.map(inp => ({ index: Number(inp.dataset.i), qty: Number(inp.value || 0) })).filter(l => l.qty > 0);
     if (!lines.length) return toast('حدد كمية مرتجعة', 'bad');
     try {
       const r = await api('/api/purchase-returns', { method: 'POST', body: { purchaseId: p.id, lines, date: $('#pr-date').value } });
-      await refresh(); m.close(); toast('تم تسجيل المرتجع ' + r.number, 'ok'); route();
+      await refresh(); m.close(); toast('تم تسجيل المرتجع ' + r.number, 'ok'); location.hash = '#/returns/purchase/' + r.id;
     } catch (e) { toast(e.message, 'bad'); }
   });
 }
 
 /* ===== returns ===== */
-VIEWS.returns = async () => {
+VIEWS.returns = async (args) => {
+  const first = (args && args[0]) || '';
+  if (first === 'sale' && args[1]) return saleReturnDetail(args[1]);
+  if (first === 'purchase' && args[1]) return purchaseReturnDetail(args[1]);
   $('#page-title').textContent = 'المرتجعات';
   const sr = S.saleReturns, pr = S.purchaseReturns;
+  const srTotal = sr.reduce((a, r) => a + Number(r.total || 0), 0);
+  const prTotal = pr.reduce((a, r) => a + Number(r.total || 0), 0);
   $('#view').innerHTML = `
     <div class="toolbar">
-      <a class="btn ghost" href="#/reports/returns">تقرير المرتجعات</a>
-      <span style="font-size:13px;color:#6b7c78">لعمل مرتجع: افتح الفاتورة ثم اضغط «مرتجع من الفاتورة».</span>
+      <a class="btn ghost" href="#/reports/returns">تقرير المرتجعات (PDF / Excel)</a>
+      <span style="font-size:13px;color:#6b7c78">لعمل مرتجع: افتح الفاتورة ثم اضغط «مرتجع من الفاتورة» أو «مرتجع للمورد».</span>
+    </div>
+    <div class="grid c3" style="margin-bottom:14px">
+      <div class="card stat"><div class="label">مرتجعات المبيعات</div><div class="value" style="font-size:20px">${money(srTotal)}</div><div class="hint">${sr.length} مستند</div></div>
+      <div class="card stat"><div class="label">مرتجعات المشتريات</div><div class="value" style="font-size:20px">${money(prTotal)}</div><div class="hint">${pr.length} مستند</div></div>
     </div>
     <div class="section-title">مرتجعات المبيعات</div>
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>المستند</th><th>التاريخ</th><th>العميل</th><th>الفاتورة الأصلية</th><th class="num">القيمة</th><th>التسوية</th></tr></thead>
       <tbody>${sr.map(r => {
         const c = S.customers.find(x => x.id === r.customerId);
-        return `<tr><td><b>${esc(r.number)}</b></td><td>${esc(r.date)}</td><td>${esc(c ? c.name : '-')}</td><td>${esc(r.saleNumber || '-')}</td><td class="num">${money(r.total)}</td><td>${r.refundMethod === 'cash' ? 'استرداد نقدي' : 'على الحساب'}</td></tr>`;
+        return `<tr onclick="location.hash='#/returns/sale/${r.id}'"><td><b>${esc(r.number)}</b></td><td>${esc(r.date)}</td><td>${esc(c ? c.name : '-')}</td><td>${esc(r.saleNumber || '-')}</td><td class="num">${money(r.total)}</td><td>${r.refundMethod === 'cash' ? 'استرداد نقدي' : 'على الحساب'}</td></tr>`;
       }).join('') || '<tr><td colspan="6" class="empty">لا توجد مرتجعات مبيعات</td></tr>'}</tbody>
     </table></div></div>
     <div class="section-title">مرتجعات المشتريات</div>
     <div class="card"><div class="table-wrap"><table>
       <thead><tr><th>المستند</th><th>التاريخ</th><th>المورد</th><th>الفاتورة الأصلية</th><th class="num">القيمة</th></tr></thead>
       <tbody>${pr.map(r => {
-        const s = S.suppliers.find(x => x.id === r.supplierId);
-        return `<tr><td><b>${esc(r.number)}</b></td><td>${esc(r.date)}</td><td>${esc(s ? s.name : '-')}</td><td>${esc(r.purchaseNumber || '-')}</td><td class="num">${money(r.total)}</td></tr>`;
+        const sp = S.suppliers.find(x => x.id === r.supplierId);
+        return `<tr onclick="location.hash='#/returns/purchase/${r.id}'"><td><b>${esc(r.number)}</b></td><td>${esc(r.date)}</td><td>${esc(sp ? sp.name : '-')}</td><td>${esc(r.purchaseNumber || '-')}</td><td class="num">${money(r.total)}</td></tr>`;
       }).join('') || '<tr><td colspan="5" class="empty">لا توجد مرتجعات مشتريات</td></tr>'}</tbody>
     </table></div></div>`;
 };
+
+function saleReturnDetail(id) {
+  const r = S.saleReturns.find(x => x.id === id);
+  if (!r) { location.hash = '#/returns'; return; }
+  const c = S.customers.find(x => x.id === r.customerId);
+  const sale = S.sales.find(x => x.id === r.saleId);
+  $('#page-title').textContent = 'مرتجع مبيعات ' + r.number;
+  $('#view').innerHTML = `
+    <div class="toolbar">
+      <a class="btn ghost" href="#/returns">← رجوع</a>
+      <button class="btn ghost" id="r-pdf">طباعة / PDF</button>
+      ${sale ? `<a class="btn ghost" href="#/sales/${sale.id}">الفاتورة الأصلية ${esc(sale.number)}</a>` : ''}
+      ${can('delete') ? '<button class="btn ghost" id="r-del" style="color:#c0392b">حذف المرتجع</button>' : ''}
+    </div>
+    <div class="card">
+      <div class="doc-head">
+        <div class="kv">
+          <b>المستند</b><span><b>${esc(r.number)}</b></span>
+          <b>التاريخ</b><span>${esc(r.date)}</span>
+          <b>العميل</b><span><a href="#/customers/${esc(r.customerId)}">${esc(c ? c.name : '-')}</a></span>
+          <b>الهاتف</b><span>${esc(c ? c.phone : '-')}</span>
+          <b>الفاتورة الأصلية</b><span>${esc(r.saleNumber || '-')}</span>
+          <b>التسوية</b><span>${r.refundMethod === 'cash' ? 'استرداد نقدي' : 'خصم من حساب العميل'}</span>
+          <b>أنشأه</b><span>${esc(r.createdBy || '-')}</span>
+        </div>
+        <div class="stat good" style="min-width:220px">
+          <div class="label">قيمة المرتجع</div><div class="value">${money(r.total)}</div>
+          <div class="hint">${sale ? 'متبقي الفاتورة بعد المرتجع ' + money(sale.remaining) : ''}</div>
+        </div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>الصنف</th><th>المقاس</th><th class="num">الكمية</th><th class="num">السعر</th><th class="num">الخصم</th><th class="num">الإجمالي</th></tr></thead>
+        <tbody>${r.lines.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.size || '-')}</td><td class="num">${num(l.qty)}</td><td class="num">${money(l.price)}</td><td class="num">${money(l.discount || 0)}</td><td class="num">${money(l.qty * l.price - (l.discount || 0))}</td></tr>`).join('')}</tbody>
+        <tfoot><tr style="font-weight:700"><td colspan="5">إجمالي المرتجع</td><td class="num">${money(r.total)}</td></tr></tfoot>
+      </table></div>
+      <p style="margin-top:12px;color:#5b6b67;font-size:13px">الكميات رجعت للمخزون تلقائياً — ${(r.lines || []).length} بند.</p>
+    </div>`;
+  $('#r-pdf').addEventListener('click', () => window.open('/api/sale-returns/' + r.id + '.pdf', '_blank'));
+  const del = $('#r-del');
+  if (del) del.addEventListener('click', async () => {
+    if (!confirm('حذف المرتجع ' + r.number + '؟ سيتم خصم الكميات من المخزون مرة أخرى.')) return;
+    try { await api('/api/sale-returns/' + r.id, { method: 'DELETE' }); await refresh(); toast('تم حذف المرتجع', 'ok'); location.hash = '#/returns'; }
+    catch (e) { toast(e.message, 'bad'); }
+  });
+}
+
+function purchaseReturnDetail(id) {
+  const r = S.purchaseReturns.find(x => x.id === id);
+  if (!r) { location.hash = '#/returns'; return; }
+  const sp = S.suppliers.find(x => x.id === r.supplierId);
+  const pur = S.purchases.find(x => x.id === r.purchaseId);
+  $('#page-title').textContent = 'مرتجع مشتريات ' + r.number;
+  $('#view').innerHTML = `
+    <div class="toolbar">
+      <a class="btn ghost" href="#/returns">← رجوع</a>
+      <button class="btn ghost" id="pr-pdf">طباعة / PDF</button>
+      ${pur ? `<a class="btn ghost" href="#/purchases/${pur.id}">فاتورة الشراء ${esc(pur.number)}</a>` : ''}
+      ${can('delete') ? '<button class="btn ghost" id="pr-del" style="color:#c0392b">حذف المرتجع</button>' : ''}
+    </div>
+    <div class="card">
+      <div class="doc-head">
+        <div class="kv">
+          <b>المستند</b><span><b>${esc(r.number)}</b></span>
+          <b>التاريخ</b><span>${esc(r.date)}</span>
+          <b>المورد</b><span><a href="#/suppliers/${esc(r.supplierId)}">${esc(sp ? sp.name : '-')}</a></span>
+          <b>الهاتف</b><span>${esc(sp ? sp.phone : '-')}</span>
+          <b>فاتورة الشراء</b><span>${esc(r.purchaseNumber || '-')}</span>
+          <b>أنشأه</b><span>${esc(r.createdBy || '-')}</span>
+        </div>
+        <div class="stat good" style="min-width:220px">
+          <div class="label">قيمة المرتجع</div><div class="value">${money(r.total)}</div>
+          <div class="hint">${pur ? 'متبقي فاتورة الشراء ' + money(pur.remaining) : ''}</div>
+        </div>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>الصنف</th><th>المقاس</th><th class="num">الكمية</th><th class="num">سعر الشراء</th><th class="num">الإجمالي</th></tr></thead>
+        <tbody>${r.lines.map(l => `<tr><td>${esc(l.name)}</td><td>${esc(l.size || '-')}</td><td class="num">${num(l.qty)}</td><td class="num">${money(l.cost)}</td><td class="num">${money(l.qty * l.cost)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr style="font-weight:700"><td colspan="4">إجمالي المرتجع</td><td class="num">${money(r.total)}</td></tr></tfoot>
+      </table></div>
+      <p style="margin-top:12px;color:#5b6b67;font-size:13px">خُصمت الكميات من المخزون وخُصمت القيمة من حساب المورد.</p>
+    </div>`;
+  $('#pr-pdf').addEventListener('click', () => window.open('/api/purchase-returns/' + r.id + '.pdf', '_blank'));
+  const del = $('#pr-del');
+  if (del) del.addEventListener('click', async () => {
+    if (!confirm('حذف المرتجع ' + r.number + '؟ سترجع الكميات للمخزون.')) return;
+    try { await api('/api/purchase-returns/' + r.id, { method: 'DELETE' }); await refresh(); toast('تم حذف المرتجع', 'ok'); location.hash = '#/returns'; }
+    catch (e) { toast(e.message, 'bad'); }
+  });
+}
 
 /* ===== expenses / revenues ===== */
 function moneyDocView(kind) {

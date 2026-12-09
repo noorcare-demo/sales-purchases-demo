@@ -4,7 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const fs = require('fs');
 const dbm = require('./lib/db');
-const { REPORTS, dashboard, customerBalance, supplierBalance, salePaid, purchasePaid } = require('./lib/reports');
+const { REPORTS, dashboard, customerBalance, supplierBalance, salePaid, purchasePaid, saleRemaining, purchaseRemaining, saleCreditReturned, purchaseReturnedTotal } = require('./lib/reports');
 const excel = require('./lib/excel');
 const pdf = require('./lib/pdf');
 
@@ -79,6 +79,24 @@ function moveStock(db, o) {
   });
 }
 
+function returnedQtyForSaleLine(db, saleId, index, line) {
+  let q = 0;
+  db.saleReturns.filter(r => r.saleId === saleId).forEach(r => (r.lines || []).forEach(l => {
+    if (l.lineIndex != null) { if (Number(l.lineIndex) === Number(index)) q += Number(l.qty || 0); }
+    else if (line && l.productId === line.productId && (l.variantId || null) === (line.variantId || null) && l.name === line.name) q += Number(l.qty || 0);
+  }));
+  return dbm.round2(q);
+}
+
+function returnedQtyForPurchaseLine(db, purchaseId, index, line) {
+  let q = 0;
+  db.purchaseReturns.filter(r => r.purchaseId === purchaseId).forEach(r => (r.lines || []).forEach(l => {
+    if (l.lineIndex != null) { if (Number(l.lineIndex) === Number(index)) q += Number(l.qty || 0); }
+    else if (line && l.productId === line.productId && (l.variantId || null) === (line.variantId || null) && l.name === line.name) q += Number(l.qty || 0);
+  }));
+  return dbm.round2(q);
+}
+
 function lineFrom(db, l) {
   const p = db.products.find(x => x.id === l.productId);
   const v = p ? (p.variants || []).find(x => x.id === l.variantId) : null;
@@ -144,8 +162,8 @@ app.get('/api/bootstrap', auth, async (req, res) => {
     products: db.products,
     customers: db.customers.map(c => Object.assign({}, c, { balance: customerBalance(db, c.id) })),
     suppliers: db.suppliers.map(s => Object.assign({}, s, { balance: supplierBalance(db, s.id) })),
-    sales: db.sales.map(s => Object.assign({}, s, { paid: salePaid(s), remaining: dbm.round2(s.total - salePaid(s)) })).sort((a, b) => (a.date < b.date ? 1 : -1)),
-    purchases: db.purchases.map(p => Object.assign({}, p, { paid: purchasePaid(p), remaining: dbm.round2(p.total - purchasePaid(p)) })).sort((a, b) => (a.date < b.date ? 1 : -1)),
+    sales: db.sales.map(s => Object.assign({}, s, { paid: salePaid(s), remaining: saleRemaining(db, s), returnedCredit: saleCreditReturned(db, s.id) })).sort((a, b) => (a.date < b.date ? 1 : -1)),
+    purchases: db.purchases.map(p => Object.assign({}, p, { paid: purchasePaid(p), remaining: purchaseRemaining(db, p), returnedTotal: purchaseReturnedTotal(db, p.id) })).sort((a, b) => (a.date < b.date ? 1 : -1)),
     saleReturns: db.saleReturns.slice().reverse(),
     purchaseReturns: db.purchaseReturns.slice().reverse(),
     receipts: db.receipts.slice().reverse(),
@@ -303,7 +321,7 @@ app.post('/api/sales', auth, guard('write'), async (req, res) => {
   db.sales.push(sale);
   audit(req, 'فاتورة مبيعات', sale.number + ' - ' + sale.total);
   dbm.save();
-  res.json(Object.assign({}, sale, { paid: salePaid(sale), remaining: dbm.round2(sale.total - salePaid(sale)) }));
+  res.json(Object.assign({}, sale, { paid: salePaid(sale), remaining: saleRemaining(db, sale) }));
 });
 
 app.put('/api/sales/:id', auth, guard('write'), async (req, res) => {
@@ -324,7 +342,7 @@ app.put('/api/sales/:id', auth, guard('write'), async (req, res) => {
   if (b.notes != null) s.notes = b.notes;
   audit(req, 'تعديل فاتورة مبيعات', s.number);
   dbm.save();
-  res.json(Object.assign({}, s, { paid: salePaid(s), remaining: dbm.round2(s.total - salePaid(s)) }));
+  res.json(Object.assign({}, s, { paid: salePaid(s), remaining: saleRemaining(db, s) }));
 });
 
 app.delete('/api/sales/:id', auth, guard('delete'), async (req, res) => {
@@ -345,12 +363,12 @@ app.post('/api/sales/:id/payments', auth, guard('payments'), async (req, res) =>
   if (!s) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
   const amount = dbm.round2(req.body.amount || 0);
   if (amount <= 0) return res.status(400).json({ error: 'أدخل مبلغاً صحيحاً' });
-  const remaining = dbm.round2(s.total - salePaid(s));
+  const remaining = saleRemaining(db, s);
   if (amount > remaining + 0.01) return res.status(400).json({ error: 'المبلغ أكبر من المتبقي (' + remaining + ')' });
   s.payments.push({ id: dbm.newId(), date: req.body.date || new Date().toISOString().slice(0, 10), amount, method: req.body.method || 'نقدي', note: req.body.note || '' });
   audit(req, 'تحصيل على فاتورة', s.number + ' - ' + amount);
   dbm.save();
-  res.json(Object.assign({}, s, { paid: salePaid(s), remaining: dbm.round2(s.total - salePaid(s)) }));
+  res.json(Object.assign({}, s, { paid: salePaid(s), remaining: saleRemaining(db, s) }));
 });
 
 // ---------- purchases ----------
@@ -392,7 +410,7 @@ app.post('/api/purchases', auth, guard('write'), async (req, res) => {
   db.purchases.push(purchase);
   audit(req, 'فاتورة مشتريات', purchase.number + ' - ' + total);
   dbm.save();
-  res.json(Object.assign({}, purchase, { paid: purchasePaid(purchase), remaining: dbm.round2(total - purchasePaid(purchase)) }));
+  res.json(Object.assign({}, purchase, { paid: purchasePaid(purchase), remaining: purchaseRemaining(db, purchase) }));
 });
 
 app.put('/api/purchases/:id', auth, guard('write'), async (req, res) => {
@@ -426,12 +444,12 @@ app.post('/api/purchases/:id/payments', auth, guard('payments'), async (req, res
   if (!p) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
   const amount = dbm.round2(req.body.amount || 0);
   if (amount <= 0) return res.status(400).json({ error: 'أدخل مبلغاً صحيحاً' });
-  const remaining = dbm.round2(p.total - purchasePaid(p));
+  const remaining = purchaseRemaining(db, p);
   if (amount > remaining + 0.01) return res.status(400).json({ error: 'المبلغ أكبر من المتبقي (' + remaining + ')' });
   p.payments.push({ id: dbm.newId(), date: req.body.date || new Date().toISOString().slice(0, 10), amount, method: req.body.method || 'نقدي', note: req.body.note || '' });
   audit(req, 'سداد لمورد', p.number + ' - ' + amount);
   dbm.save();
-  res.json(Object.assign({}, p, { paid: purchasePaid(p), remaining: dbm.round2(p.total - purchasePaid(p)) }));
+  res.json(Object.assign({}, p, { paid: purchasePaid(p), remaining: purchaseRemaining(db, p) }));
 });
 
 // ---------- returns ----------
@@ -442,25 +460,74 @@ app.post('/api/sale-returns', auth, guard('write'), async (req, res) => {
   if (!sale) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
   const items = (b.lines || []).filter(l => Number(l.qty) > 0);
   if (!items.length) return res.status(400).json({ error: 'حدد الكميات المرتجعة' });
-  const lines = items.map(it => {
-    const sl = sale.lines[it.index];
-    if (!sl) return null;
-    const qty = Math.min(Number(it.qty), Number(sl.qty));
-    return { productId: sl.productId, variantId: sl.variantId, name: sl.name, size: sl.size, qty, price: sl.price, cost: sl.cost };
-  }).filter(Boolean);
-  const total = dbm.round2(lines.reduce((a, l) => a + l.qty * l.price, 0));
+  const lines = [];
+  for (const it of items) {
+    const idx = Number(it.index);
+    const sl = sale.lines[idx];
+    if (!sl) continue;
+    const label = sl.name + (sl.size ? ' - ' + sl.size : '');
+    const already = returnedQtyForSaleLine(db, sale.id, idx, sl);
+    const maxQty = dbm.round2(Number(sl.qty || 0) - already);
+    if (maxQty <= 0) return res.status(400).json({ error: 'البند «' + label + '» مرتجع بالكامل بالفعل' });
+    if (Number(it.qty) > maxQty + 0.001) return res.status(400).json({ error: 'الكمية المرتجعة من «' + label + '» أكبر من المتاح (' + maxQty + ')' });
+    const qty = dbm.round2(Number(it.qty));
+    const disc = dbm.round2((Number(sl.discount || 0) * qty) / (Number(sl.qty) || 1));
+    lines.push({ lineIndex: idx, productId: sl.productId, variantId: sl.variantId, name: sl.name, size: sl.size, qty, price: sl.price, cost: sl.cost, discount: disc });
+  }
+  if (!lines.length) return res.status(400).json({ error: 'حدد الكميات المرتجعة' });
+  const total = dbm.round2(lines.reduce((a, l) => a + l.qty * l.price - (l.discount || 0), 0));
   const cost = dbm.round2(lines.reduce((a, l) => a + l.qty * (l.cost || 0), 0));
   const date = b.date || new Date().toISOString().slice(0, 10);
   const ret = {
     id: dbm.newId(), number: dbm.nextNumber('saleReturn'), date, saleId: sale.id, saleNumber: sale.number,
     customerId: sale.customerId, lines, total, cost, refundMethod: b.refundMethod === 'cash' ? 'cash' : 'credit',
-    notes: b.notes || '', createdBy: req.user.name
+    notes: b.notes || '', createdBy: req.user.name, createdAt: new Date().toISOString()
   };
   lines.forEach(l => { if (l.productId) moveStock(db, { productId: l.productId, variantId: l.variantId, qty: l.qty, cost: l.cost, date, type: 'sale_return', typeLabel: 'مرتجع مبيعات', ref: ret.number }); });
   db.saleReturns.push(ret);
   audit(req, 'مرتجع مبيعات', ret.number + ' - ' + total);
   dbm.save();
-  res.json(ret);
+  res.json(Object.assign({}, ret, { saleRemaining: saleRemaining(db, sale) }));
+});
+
+app.delete('/api/sale-returns/:id', auth, guard('delete'), async (req, res) => {
+  const db = dbm.doc;
+  const i = db.saleReturns.findIndex(x => x.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: 'المرتجع غير موجود' });
+  const r = db.saleReturns[i];
+  (r.lines || []).forEach(l => { if (l.productId) moveStock(db, { productId: l.productId, variantId: l.variantId, qty: -l.qty, cost: l.cost, date: r.date, type: 'sale_return_del', typeLabel: 'حذف مرتجع مبيعات', ref: r.number }); });
+  db.saleReturns.splice(i, 1);
+  audit(req, 'حذف مرتجع مبيعات', r.number);
+  dbm.save();
+  res.json({ ok: true });
+});
+
+app.get('/api/sale-returns/:id.pdf', auth, async (req, res) => {
+  const db = dbm.doc;
+  const r = db.saleReturns.find(x => x.id === req.params.id);
+  if (!r) return res.status(404).send('not found');
+  const c = db.customers.find(x => x.id === r.customerId);
+  const st = db.settings, cur = st.currency || '';
+  const buf = await pdf.render(doc => {
+    let y = pdf.header(doc, {
+      company: st.companyName, title: 'إشعار دائن (مرتجع مبيعات) رقم ' + r.number,
+      meta: ['التاريخ: ' + r.date, 'العميل: ' + (c ? c.name : '-'), 'الفاتورة الأصلية: ' + (r.saleNumber || '-'), 'التسوية: ' + (r.refundMethod === 'cash' ? 'استرداد نقدي' : 'خصم من حساب العميل')]
+    });
+    y = pdf.table(doc, {
+      startY: y,
+      columns: [{ title: 'الصنف', key: 'item', width: 3 }, { title: 'الكمية', key: 'qty', width: 0.7, type: 'num' }, { title: 'السعر', key: 'price', width: 1, type: 'money' }, { title: 'الخصم', key: 'discount', width: 0.8, type: 'money' }, { title: 'الإجمالي', key: 'total', width: 1.1, type: 'money' }],
+      rows: r.lines.map(l => ({ item: l.name + (l.size ? ' - ' + l.size : ''), qty: l.qty, price: l.price, discount: l.discount || 0, total: dbm.round2(l.qty * l.price - (l.discount || 0)) }))
+    });
+    y += 12;
+    const right = doc.page.width - doc.page.margins.right;
+    const lines = [['قيمة المرتجع', pdf.money(r.total, cur)], ['المتبقي على الفاتورة بعد المرتجع', pdf.money(saleRemaining(db, db.sales.find(x => x.id === r.saleId) || { id: r.saleId, total: 0, payments: [] }), cur)]];
+    lines.forEach((l, i) => { pdf.line(doc, l[0], right - 190, y + i * 18, { size: 10, bold: true }); pdf.line(doc, l[1], right, y + i * 18, { size: 10, bold: true }); });
+    if (r.notes) pdf.paragraph(doc, 'ملاحظات: ' + r.notes, right, y + lines.length * 18 + 10, 300, { size: 9, color: '#444' });
+    pdf.footers(doc, { footer: st.companyName + ' — ' + (st.companyPhone || '') });
+  });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${r.number}.pdf"`);
+  res.send(buf);
 });
 
 app.post('/api/purchase-returns', auth, guard('write'), async (req, res) => {
@@ -470,20 +537,66 @@ app.post('/api/purchase-returns', auth, guard('write'), async (req, res) => {
   if (!pur) return res.status(404).json({ error: 'الفاتورة غير موجودة' });
   const items = (b.lines || []).filter(l => Number(l.qty) > 0);
   if (!items.length) return res.status(400).json({ error: 'حدد الكميات المرتجعة' });
-  const lines = items.map(it => {
-    const pl = pur.lines[it.index];
-    if (!pl) return null;
-    const qty = Math.min(Number(it.qty), Number(pl.qty));
-    return { productId: pl.productId, variantId: pl.variantId, name: pl.name, size: pl.size, qty, cost: pl.landedCost || pl.cost };
-  }).filter(Boolean);
+  const lines = [];
+  for (const it of items) {
+    const idx = Number(it.index);
+    const pl = pur.lines[idx];
+    if (!pl) continue;
+    const label = pl.name + (pl.size ? ' - ' + pl.size : '');
+    const already = returnedQtyForPurchaseLine(db, pur.id, idx, pl);
+    const maxQty = dbm.round2(Number(pl.qty || 0) - already);
+    if (maxQty <= 0) return res.status(400).json({ error: 'البند «' + label + '» مرتجع بالكامل بالفعل' });
+    if (Number(it.qty) > maxQty + 0.001) return res.status(400).json({ error: 'الكمية المرتجعة من «' + label + '» أكبر من المتاح (' + maxQty + ')' });
+    lines.push({ lineIndex: idx, productId: pl.productId, variantId: pl.variantId, name: pl.name, size: pl.size, qty: dbm.round2(Number(it.qty)), cost: pl.landedCost || pl.cost });
+  }
+  if (!lines.length) return res.status(400).json({ error: 'حدد الكميات المرتجعة' });
   const total = dbm.round2(lines.reduce((a, l) => a + l.qty * l.cost, 0));
   const date = b.date || new Date().toISOString().slice(0, 10);
-  const ret = { id: dbm.newId(), number: dbm.nextNumber('purchaseReturn'), date, purchaseId: pur.id, purchaseNumber: pur.number, supplierId: pur.supplierId, lines, total, notes: b.notes || '', createdBy: req.user.name };
+  const ret = { id: dbm.newId(), number: dbm.nextNumber('purchaseReturn'), date, purchaseId: pur.id, purchaseNumber: pur.number, supplierId: pur.supplierId, lines, total, notes: b.notes || '', createdBy: req.user.name, createdAt: new Date().toISOString() };
   lines.forEach(l => { if (l.productId) moveStock(db, { productId: l.productId, variantId: l.variantId, qty: -l.qty, cost: l.cost, date, type: 'purchase_return', typeLabel: 'مرتجع مشتريات', ref: ret.number }); });
   db.purchaseReturns.push(ret);
   audit(req, 'مرتجع مشتريات', ret.number + ' - ' + total);
   dbm.save();
-  res.json(ret);
+  res.json(Object.assign({}, ret, { purchaseRemaining: purchaseRemaining(db, pur) }));
+});
+
+app.delete('/api/purchase-returns/:id', auth, guard('delete'), async (req, res) => {
+  const db = dbm.doc;
+  const i = db.purchaseReturns.findIndex(x => x.id === req.params.id);
+  if (i < 0) return res.status(404).json({ error: 'المرتجع غير موجود' });
+  const r = db.purchaseReturns[i];
+  (r.lines || []).forEach(l => { if (l.productId) moveStock(db, { productId: l.productId, variantId: l.variantId, qty: l.qty, cost: l.cost, date: r.date, type: 'purchase_return_del', typeLabel: 'حذف مرتجع مشتريات', ref: r.number }); });
+  db.purchaseReturns.splice(i, 1);
+  audit(req, 'حذف مرتجع مشتريات', r.number);
+  dbm.save();
+  res.json({ ok: true });
+});
+
+app.get('/api/purchase-returns/:id.pdf', auth, async (req, res) => {
+  const db = dbm.doc;
+  const r = db.purchaseReturns.find(x => x.id === req.params.id);
+  if (!r) return res.status(404).send('not found');
+  const sup = db.suppliers.find(x => x.id === r.supplierId);
+  const st = db.settings, cur = st.currency || '';
+  const buf = await pdf.render(doc => {
+    let y = pdf.header(doc, {
+      company: st.companyName, title: 'إشعار مدين (مرتجع مشتريات) رقم ' + r.number,
+      meta: ['التاريخ: ' + r.date, 'المورد: ' + (sup ? sup.name : '-'), 'فاتورة الشراء: ' + (r.purchaseNumber || '-')]
+    });
+    y = pdf.table(doc, {
+      startY: y,
+      columns: [{ title: 'الصنف', key: 'item', width: 3 }, { title: 'الكمية', key: 'qty', width: 0.7, type: 'num' }, { title: 'سعر الشراء', key: 'cost', width: 1.1, type: 'money' }, { title: 'الإجمالي', key: 'total', width: 1.1, type: 'money' }],
+      rows: r.lines.map(l => ({ item: l.name + (l.size ? ' - ' + l.size : ''), qty: l.qty, cost: l.cost, total: dbm.round2(l.qty * l.cost) }))
+    });
+    y += 12;
+    const right = doc.page.width - doc.page.margins.right;
+    const lines = [['قيمة المرتجع', pdf.money(r.total, cur)], ['يُخصم من حساب المورد', pdf.money(r.total, cur)]];
+    lines.forEach((l, i) => { pdf.line(doc, l[0], right - 190, y + i * 18, { size: 10, bold: true }); pdf.line(doc, l[1], right, y + i * 18, { size: 10, bold: true }); });
+    pdf.footers(doc, { footer: st.companyName + ' — ' + (st.companyPhone || '') });
+  });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${r.number}.pdf"`);
+  res.send(buf);
 });
 
 // ---------- receipts & payments on account ----------
@@ -493,13 +606,13 @@ app.post('/api/receipts', auth, guard('payments'), async (req, res) => {
   const amount = dbm.round2(b.amount || 0);
   if (!b.customerId || amount <= 0) return res.status(400).json({ error: 'اختر العميل وأدخل مبلغاً صحيحاً' });
   const date = b.date || new Date().toISOString().slice(0, 10);
-  const open = db.sales.filter(s => s.customerId === b.customerId && dbm.round2(s.total - salePaid(s)) > 0.01)
+  const open = db.sales.filter(s => s.customerId === b.customerId && saleRemaining(db, s) > 0.01)
     .sort((a, b2) => a.date < b2.date ? -1 : 1);
   let left = amount;
   const allocations = [];
   for (const s of open) {
     if (left <= 0.01) break;
-    const rem = dbm.round2(s.total - salePaid(s));
+    const rem = saleRemaining(db, s);
     const take = Math.min(rem, left);
     s.payments.push({ id: dbm.newId(), date, amount: take, method: b.method || 'نقدي', note: 'سند قبض' });
     allocations.push({ saleId: s.id, number: s.number, amount: take });
@@ -518,12 +631,12 @@ app.post('/api/payments', auth, guard('payments'), async (req, res) => {
   const amount = dbm.round2(b.amount || 0);
   if (!b.supplierId || amount <= 0) return res.status(400).json({ error: 'اختر المورد وأدخل مبلغاً صحيحاً' });
   const date = b.date || new Date().toISOString().slice(0, 10);
-  const open = db.purchases.filter(p => p.supplierId === b.supplierId && dbm.round2(p.total - purchasePaid(p)) > 0.01).sort((a, b2) => a.date < b2.date ? -1 : 1);
+  const open = db.purchases.filter(p => p.supplierId === b.supplierId && purchaseRemaining(db, p) > 0.01).sort((a, b2) => a.date < b2.date ? -1 : 1);
   let left = amount;
   const allocations = [];
   for (const p of open) {
     if (left <= 0.01) break;
-    const rem = dbm.round2(p.total - purchasePaid(p));
+    const rem = purchaseRemaining(db, p);
     const take = Math.min(rem, left);
     p.payments.push({ id: dbm.newId(), date, amount: take, method: b.method || 'نقدي', note: 'سند صرف' });
     allocations.push({ purchaseId: p.id, number: p.number, amount: take });
@@ -698,7 +811,7 @@ app.get('/api/sales/:id.pdf', auth, async (req, res) => {
       ['الضريبة', pdf.money(s.vat || 0, cur)],
       ['الإجمالي المستحق', pdf.money(s.total, cur)],
       ['المدفوع', pdf.money(salePaid(s), cur)],
-      ['المتبقي', pdf.money(dbm.round2(s.total - salePaid(s)), cur)]
+      ['المتبقي', pdf.money(saleRemaining(db, s), cur)]
     ];
     lines.forEach((l, i) => {
       pdf.line(doc, l[0], right - 150, y + i * 18, { size: 10, bold: i >= 3 });
@@ -732,7 +845,7 @@ app.get('/api/purchases/:id.pdf', auth, async (req, res) => {
     (p.extraCosts || []).forEach(e => rows.push(['مصروف إضافي: ' + e.name, pdf.money(e.amount, cur)]));
     rows.push(['الإجمالي', pdf.money(p.total, cur)]);
     rows.push(['المدفوع', pdf.money(purchasePaid(p), cur)]);
-    rows.push(['المتبقي', pdf.money(dbm.round2(p.total - purchasePaid(p)), cur)]);
+    rows.push(['المتبقي', pdf.money(purchaseRemaining(db, p), cur)]);
     rows.forEach((l, i) => {
       pdf.line(doc, l[0], right - 150, y + i * 18, { size: 10, bold: i >= rows.length - 3 });
       pdf.line(doc, l[1], right, y + i * 18, { size: 10, bold: i >= rows.length - 3 });

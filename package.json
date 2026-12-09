@@ -17,6 +17,7 @@
   },
   "description": "نظام المبيعات والمشتريات - عربي RTL",
   "devDependencies": {
+    "@electron/packager": "^20.3.1",
     "puppeteer-core": "^26.0.0"
   }
 }
