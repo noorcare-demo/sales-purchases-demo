@@ -50,6 +50,7 @@ async function start() {
   process.env.PORT = String(PORT);
   process.env.HOST = '0.0.0.0';
   process.env.DATA_DIR = path.join(app.getPath('userData'), 'data');
+  process.env.SEED_MODE = process.env.SEED_MODE || 'demo';
   require(path.join(__dirname, '..', 'server.js'));
   await waitServer(PORT, 80);
 
