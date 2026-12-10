@@ -4,6 +4,38 @@ const path = require('path');
 const net = require('net');
 const os = require('os');
 const http = require('http');
+const fs = require('fs');
+
+// Which build this is. Baked in at packaging time: the client build says 'clean',
+// the practice build says 'demo'. It decides both the seed and the data folder.
+const VARIANT = 'demo';
+const CLEAN = VARIANT === 'clean';
+
+// Keep the two variants apart in Windows itself (taskbar, shortcuts, Electron caches).
+app.setName(CLEAN ? 'SalesSystem Clean' : 'SalesSystem');
+
+// Each variant owns its own data folder, so a demo database can never be read by
+// the client build even when both are run by the same Windows user.
+//   clean -> %APPDATA%\\SalesSystem-Clean\\data
+//   demo  -> %APPDATA%\\SalesSystem\\data
+function dataDirFor(variant) {
+  const root = variant === 'clean' ? 'SalesSystem-Clean' : 'SalesSystem';
+  return path.join(app.getPath('appData'), root, 'data');
+}
+
+// Earlier builds stored data in Electron's default userData folder
+// (%APPDATA%\\sales-purchases\\data). If such a database exists and the demo build
+// has not created its own yet, copy it over once. Nothing is deleted or overwritten,
+// and the clean build never looks at it.
+function adoptLegacyDatabase(targetDir) {
+  try {
+    const legacy = path.join(app.getPath('appData'), 'sales-purchases', 'data', 'db.json');
+    const target = path.join(targetDir, 'db.json');
+    if (fs.existsSync(target) || !fs.existsSync(legacy)) return;
+    fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(legacy, target);
+  } catch (e) { /* a failed copy must never stop the app from starting */ }
+}
 
 let win = null;
 let PORT = 34567;
@@ -49,8 +81,9 @@ async function start() {
   PORT = await freePort(PORT);
   process.env.PORT = String(PORT);
   process.env.HOST = '0.0.0.0';
-  process.env.DATA_DIR = path.join(app.getPath('userData'), 'data');
-  process.env.SEED_MODE = process.env.SEED_MODE || 'demo';
+  process.env.SEED_MODE = VARIANT;
+  process.env.DATA_DIR = dataDirFor(VARIANT);
+  if (!CLEAN) adoptLegacyDatabase(process.env.DATA_DIR);
   require(path.join(__dirname, '..', 'server.js'));
   await waitServer(PORT, 80);
 
